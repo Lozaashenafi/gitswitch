@@ -251,7 +251,7 @@ repository can be left with one key updated and one unchanged. The backup is
 written before the first write, so the original values remain recoverable.
 
 - For a crashed `use`, run `gitswitch undo` (re-running it is safe; keys
-already at their previous values are skipped) or apply the profile again.
+  already at their previous values are skipped) or apply the profile again.
 - For a crashed `undo`, run `gitswitch undo` again. Keys already restored are
   detected and skipped, so the retry completes the remaining keys without
   reporting a conflict.

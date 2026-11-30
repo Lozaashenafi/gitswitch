@@ -244,6 +244,12 @@ async function verifyRestoredKeys(
 /**
  * Apply planned changes to repository-local configuration only.
  *
+ * Git has no multi-key configuration transaction. Both keys could only be
+ * updated together by rewriting the config file, which would bypass Git's
+ * lock file and could lose comments, includes, or concurrent writes. The
+ * persistent backup plus verified key-level rollback is therefore the
+ * strongest crash-safe strategy available without replacing the file.
+ *
  * Safety properties:
  * - refuses when the repository config changed since inspection;
  * - writes a persistent backup before the first modification;
