@@ -1,0 +1,33 @@
+{
+  "name": "gitswitch",
+  "version": "0.1.0",
+  "description": "Provider-independent Git identity manager",
+  "type": "module",
+  "bin": {
+    "gitswitch": "./dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^8.8.1",
+    "commander": "^15.1.0",
+    "execa": "^10.2.1",
+    "picocolors": "^1.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT"
+}
