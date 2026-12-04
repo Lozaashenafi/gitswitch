@@ -4,9 +4,12 @@ import path from 'node:path';
 import type { Profile } from '../types/config.js';
 import {
   IDENTITY_KEYS,
+  MANAGED_KEYS,
+  SSH_COMMAND_KEY,
   type BackupKeyState,
   type BackupRecord,
   type IdentityKey,
+  type ManagedKey,
 } from '../types/backups.js';
 import {
   getBackupDirectory,
@@ -24,15 +27,17 @@ import {
   readConfigSnapshot,
   type RepositoryInspection,
 } from './repository.js';
+import { buildSshCommand, extractSshKeyPath, inspectSshKey } from './ssh.js';
 import { SwitchError } from '../utils/errors.js';
 import { getConfigDir } from '../utils/paths.js';
 
-export { IDENTITY_KEYS, getBackupDirectory, getRepositoryStorageId };
-export type { BackupKeyState, IdentityKey };
+export { IDENTITY_KEYS, MANAGED_KEYS, SSH_COMMAND_KEY };
+export { getBackupDirectory, getRepositoryStorageId };
+export type { BackupKeyState, IdentityKey, ManagedKey };
 export type SwitchBackupRecord = BackupRecord;
 
-export interface IdentityChange {
-  key: IdentityKey;
+export interface ManagedChange {
+  key: ManagedKey;
   /** Effective value before the change, or null when unset. */
   currentEffective: string | null;
   /** Every repository-local value before the change. */
@@ -40,35 +45,80 @@ export interface IdentityChange {
   proposed: string;
 }
 
+/** @deprecated Use `ManagedChange`; retained for existing imports. */
+export type IdentityChange = ManagedChange;
+
 export interface ApplyIdentityOptions {
   /**
    * Injection point for tests and future alternative backends. Defaults to
    * `git config --local --replace-all`.
    */
   writeValue?: (
-    key: IdentityKey,
+    key: ManagedKey,
     value: string,
     cwd: string,
   ) => Promise<void>;
 }
 
-export function proposedValue(profile: Profile, key: IdentityKey): string {
-  return key === 'user.name' ? profile.name : profile.email;
+/**
+ * Value a profile writes for a key. SSH is optional: profiles without a key
+ * never touch `core.sshCommand`, so existing profiles keep their previous
+ * behaviour.
+ */
+export function proposedValue(profile: Profile, key: ManagedKey): string {
+  if (key === 'user.name') {
+    return profile.name;
+  }
+
+  if (key === 'user.email') {
+    return profile.email;
+  }
+
+  if (profile.sshKey === undefined) {
+    throw new SwitchError(
+      'unsafe_configuration',
+      `Profile "${profile.label}" has no SSH key, so it cannot manage ${SSH_COMMAND_KEY}.`,
+    );
+  }
+
+  return buildSshCommand(profile.sshKey);
+}
+
+function stateForKey(
+  inspection: RepositoryInspection,
+  key: ManagedKey,
+): RepositoryInspection['name'] {
+  if (key === 'user.name') {
+    return inspection.name;
+  }
+
+  if (key === 'user.email') {
+    return inspection.email;
+  }
+
+  return inspection.ssh;
 }
 
 /**
  * Decide which repository-local keys need a write. A key is left alone when
  * the effective value already matches and at most one local value exists.
  * Duplicate local values are cleaned up so the resulting state is unambiguous.
+ *
+ * SSH is only planned when the selected profile has an `sshKey`. This keeps
+ * profiles created before SSH support working exactly as before.
  */
 export function planIdentityChanges(
   inspection: RepositoryInspection,
   profile: Profile,
-): IdentityChange[] {
-  const changes: IdentityChange[] = [];
+): ManagedChange[] {
+  const changes: ManagedChange[] = [];
 
-  for (const key of IDENTITY_KEYS) {
-    const state = key === 'user.name' ? inspection.name : inspection.email;
+  for (const key of MANAGED_KEYS) {
+    if (key === SSH_COMMAND_KEY && profile.sshKey === undefined) {
+      continue;
+    }
+
+    const state = stateForKey(inspection, key);
     const proposed = proposedValue(profile, key);
     const currentEffective = state.effective?.value ?? null;
     const currentLocal = state.local.map((entry) => entry.value);
@@ -164,43 +214,61 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readEffectiveValues(
+async function readEffectiveValue(
+  key: ManagedKey,
   cwd: string,
-): Promise<Record<IdentityKey, string | null>> {
-  const [nameEntries, emailEntries] = await Promise.all([
-    getGitConfigEntries('user.name', { cwd }),
-    getGitConfigEntries('user.email', { cwd }),
-  ]);
-
-  return {
-    'user.name': nameEntries.at(-1)?.value ?? null,
-    'user.email': emailEntries.at(-1)?.value ?? null,
-  };
+): Promise<string | null> {
+  const entries = await getGitConfigEntries(key, { cwd });
+  return entries.at(-1)?.value ?? null;
 }
 
 async function readLocalValues(
-  key: IdentityKey,
+  key: ManagedKey,
   cwd: string,
 ): Promise<string[]> {
   const entries = await getGitConfigEntries(key, { cwd, scope: 'local' });
   return entries.map((entry) => entry.value);
 }
 
-async function verifyEffectiveIdentity(
+async function verifyEffectiveChanges(
   inspection: RepositoryInspection,
-  profile: Profile,
+  changes: readonly ManagedChange[],
 ): Promise<void> {
-  const values = await readEffectiveValues(inspection.context.root);
+  for (const change of changes) {
+    const actual = await readEffectiveValue(
+      change.key,
+      inspection.context.root,
+    );
 
-  for (const key of IDENTITY_KEYS) {
-    const expected = proposedValue(profile, key);
-
-    if (values[key] !== expected) {
+    if (actual !== change.proposed) {
       throw new SwitchError(
         'verification_failed',
-        `Git still reports ${key} as ${values[key] === null ? 'unset' : `"${values[key]}"`} after the update. Expected "${expected}".`,
+        `Git still reports ${change.key} as ${actual === null ? 'unset' : `"${actual}"`} after the update. Expected "${change.proposed}".`,
       );
     }
+  }
+}
+
+/**
+ * Refuse to apply an SSH profile whose private key cannot be used. Existence
+ * and file type are hard requirements; permissive file modes are surfaced by
+ * the command layer as a warning instead of a refusal, matching ssh itself.
+ */
+export async function assertSshKeyUsable(keyPath: string): Promise<void> {
+  const inspection = await inspectSshKey(keyPath);
+
+  if (!inspection.exists) {
+    throw new SwitchError(
+      'unsafe_configuration',
+      `The SSH key ${inspection.path} does not exist. No Git configuration was changed.`,
+    );
+  }
+
+  if (!inspection.isFile) {
+    throw new SwitchError(
+      'unsafe_configuration',
+      `The SSH key path ${inspection.path} is not a file. No Git configuration was changed.`,
+    );
   }
 }
 
@@ -210,7 +278,7 @@ async function verifyEffectiveIdentity(
  * Shared by rollback and `undo`.
  */
 export async function writeLocalKeyValues(
-  key: IdentityKey,
+  key: ManagedKey,
   values: readonly string[],
   cwd: string,
 ): Promise<void> {
@@ -223,8 +291,8 @@ export async function writeLocalKeyValues(
 
 async function verifyRestoredKeys(
   inspection: RepositoryInspection,
-  changes: readonly IdentityChange[],
-  keys: Partial<Record<IdentityKey, BackupKeyState>>,
+  changes: readonly ManagedChange[],
+  keys: Partial<Record<ManagedKey, BackupKeyState>>,
 ): Promise<void> {
   for (const change of changes) {
     const expected = keys[change.key]?.values ?? [];
@@ -244,23 +312,24 @@ async function verifyRestoredKeys(
 /**
  * Apply planned changes to repository-local configuration only.
  *
- * Git has no multi-key configuration transaction. Both keys could only be
- * updated together by rewriting the config file, which would bypass Git's
- * lock file and could lose comments, includes, or concurrent writes. The
- * persistent backup plus verified key-level rollback is therefore the
- * strongest crash-safe strategy available without replacing the file.
+ * Git has no multi-key configuration transaction. Keys could only be updated
+ * together by rewriting the config file, which would bypass Git's lock file
+ * and could lose comments, includes, or concurrent writes. The persistent
+ * backup plus verified key-level rollback is therefore the strongest
+ * crash-safe strategy available without replacing the file.
  *
  * Safety properties:
  * - refuses when the repository config changed since inspection;
+ * - refuses an unusable SSH key before writing anything;
  * - writes a persistent backup before the first modification;
  * - updates only the keys in `changes`;
- * - verifies the effective identity afterwards;
+ * - verifies the effective values afterwards;
  * - restores exactly those keys if anything fails, and verifies the restore.
  */
 export async function applyIdentityChanges(
   inspection: RepositoryInspection,
   profile: Profile,
-  changes: readonly IdentityChange[],
+  changes: readonly ManagedChange[],
   options: ApplyIdentityOptions = {},
 ): Promise<{ backupPath: string }> {
   if (changes.length === 0) {
@@ -268,6 +337,21 @@ export async function applyIdentityChanges(
       'unsafe_configuration',
       'No identity changes were planned, so nothing was written.',
     );
+  }
+
+  const sshChange = changes.find((change) => change.key === SSH_COMMAND_KEY);
+
+  if (sshChange !== undefined) {
+    const keyPath = extractSshKeyPath(sshChange.proposed);
+
+    if (keyPath === null) {
+      throw new SwitchError(
+        'unsafe_configuration',
+        `The planned SSH command does not select a key with -i: ${sshChange.proposed}. No Git configuration was changed.`,
+      );
+    }
+
+    await assertSshKeyUsable(keyPath);
   }
 
   const { context } = inspection;
@@ -286,8 +370,8 @@ export async function applyIdentityChanges(
       );
     }
 
-    const keys: Partial<Record<IdentityKey, BackupKeyState>> = {};
-    const applied: Partial<Record<IdentityKey, string>> = {};
+    const keys: Partial<Record<ManagedKey, BackupKeyState>> = {};
+    const applied: Partial<Record<ManagedKey, string>> = {};
 
     for (const change of changes) {
       keys[change.key] = {
@@ -319,7 +403,7 @@ export async function applyIdentityChanges(
         await writeValue(change.key, change.proposed, context.root);
       }
 
-      await verifyEffectiveIdentity(inspection, profile);
+      await verifyEffectiveChanges(inspection, changes);
     } catch (error) {
       failure = error;
     }

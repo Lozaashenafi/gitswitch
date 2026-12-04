@@ -14,6 +14,15 @@ export const ProfileSchema = z.object({
     .trim()
     .min(1, 'Author email cannot be empty.')
     .email('Enter a valid email address.'),
+  /**
+   * Optional path to an SSH private key. Profiles without a key keep working
+   * and leave any repository SSH configuration untouched.
+   */
+  sshKey: z
+    .string()
+    .trim()
+    .min(1, 'SSH key path cannot be empty.')
+    .optional(),
 });
 
 export type Profile = z.infer<typeof ProfileSchema>;

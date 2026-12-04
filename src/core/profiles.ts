@@ -15,6 +15,8 @@ export interface ProfileInput {
   label: string;
   name: string;
   email: string;
+  /** Optional; an empty string is stored as no SSH key. */
+  sshKey?: string;
 }
 
 export interface ProfileOptions {
@@ -33,6 +35,10 @@ function errorCodeForField(field: PropertyKey | undefined): ProfileErrorCode {
 
   if (field === 'name') {
     return 'invalid_name';
+  }
+
+  if (field === 'sshKey') {
+    return 'invalid_ssh_key';
   }
 
   return 'invalid_email';
@@ -91,7 +97,13 @@ export function validateProfile(
   input: ProfileInput,
   existingProfiles: readonly Profile[],
 ): Profile {
-  const result = ProfileSchema.safeParse(input);
+  const sshKey = input.sshKey?.trim();
+  const result = ProfileSchema.safeParse({
+    label: input.label,
+    name: input.name,
+    email: input.email,
+    ...(sshKey === undefined || sshKey.length === 0 ? {} : { sshKey }),
+  });
 
   if (!result.success) {
     const issue = result.error.issues[0];

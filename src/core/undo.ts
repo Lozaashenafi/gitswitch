@@ -1,7 +1,7 @@
 import {
-  IDENTITY_KEYS,
+  MANAGED_KEYS,
   type BackupRecord,
-  type IdentityKey,
+  type ManagedKey,
 } from '../types/backups.js';
 import { UndoError } from '../utils/errors.js';
 import { getGitConfigEntries } from './git.js';
@@ -12,7 +12,7 @@ import {
 import { writeLocalKeyValues, withRepositoryLock } from './switch.js';
 
 export interface UndoChange {
-  key: IdentityKey;
+  key: ManagedKey;
   /** Current repository-local values. */
   current: string[];
   /** Values recorded in the backup, restored exactly (empty means absent). */
@@ -27,7 +27,7 @@ export interface UndoPlan {
   /** Keys that need a write, including conflicting ones. */
   changes: UndoChange[];
   /** Recorded keys that already match the backup and need no write. */
-  unchanged: IdentityKey[];
+  unchanged: ManagedKey[];
   /** Subset of `changes` where the repository drifted from the backup. */
   conflicts: UndoChange[];
 }
@@ -40,7 +40,7 @@ function sameValues(left: readonly string[], right: readonly string[]): boolean 
 }
 
 export async function readLocalValues(
-  key: IdentityKey,
+  key: ManagedKey,
   cwd: string,
 ): Promise<string[]> {
   const entries = await getGitConfigEntries(key, { cwd, scope: 'local' });
@@ -60,9 +60,9 @@ export async function planUndo(
   record: BackupRecord,
 ): Promise<UndoPlan> {
   const changes: UndoChange[] = [];
-  const unchanged: IdentityKey[] = [];
+  const unchanged: ManagedKey[] = [];
 
-  for (const key of IDENTITY_KEYS) {
+  for (const key of MANAGED_KEYS) {
     const state = record.keys[key];
 
     if (state === undefined) {
@@ -113,7 +113,7 @@ export interface ApplyUndoOptions {
   allowConflicts?: boolean;
   /** Injection point for tests; defaults to `git config --local` writes. */
   restoreKey?: (
-    key: IdentityKey,
+    key: ManagedKey,
     values: readonly string[],
     cwd: string,
   ) => Promise<void>;
@@ -131,7 +131,7 @@ function describeValues(values: readonly string[]): string {
 
 async function verifyLocalValues(
   inspection: RepositoryInspection,
-  expectedByKey: ReadonlyMap<IdentityKey, readonly string[]>,
+  expectedByKey: ReadonlyMap<ManagedKey, readonly string[]>,
 ): Promise<void> {
   for (const [key, expected] of expectedByKey) {
     const actual = await readLocalValues(key, inspection.context.root);
@@ -192,10 +192,10 @@ export async function applyUndo(
 
     // The config hash is unchanged, so the values captured by the plan are
     // still accurate. Keep them for rollback before writing anything.
-    const previousByKey = new Map<IdentityKey, readonly string[]>(
+    const previousByKey = new Map<ManagedKey, readonly string[]>(
       plan.changes.map((change) => [change.key, change.current]),
     );
-    const restoreByKey = new Map<IdentityKey, readonly string[]>(
+    const restoreByKey = new Map<ManagedKey, readonly string[]>(
       plan.changes.map((change) => [change.key, change.restore]),
     );
 

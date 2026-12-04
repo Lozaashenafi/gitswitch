@@ -10,6 +10,11 @@ import { configExists, loadConfig } from './config.js';
 import { getGitVersion, getRepositoryRoot } from './git.js';
 import { findMatchingProfile } from './profiles.js';
 import {
+  buildSshCommand,
+  extractSshKeyPath,
+  inspectSshKey,
+} from './ssh.js';
+import {
   inspectRepository,
   type RepositoryInspection,
 } from './repository.js';
@@ -195,6 +200,43 @@ async function inspectConfiguration(): Promise<ConfigurationResult> {
     checks.push(ok('Profile names and emails are valid.'));
   }
 
+  for (const profile of profiles) {
+    if (profile.sshKey === undefined) {
+      continue;
+    }
+
+    const key = await inspectSshKey(profile.sshKey);
+
+    if (!key.exists) {
+      checks.push(
+        warning(
+          `Profile "${profile.label}" references a missing SSH key.`,
+          key.path,
+        ),
+      );
+    } else if (!key.isFile) {
+      checks.push(
+        error(
+          `Profile "${profile.label}" SSH key path is not a file.`,
+          key.path,
+        ),
+      );
+    } else {
+      checks.push(
+        ok(`Profile "${profile.label}" SSH key found.`, key.path),
+      );
+
+      if (!key.permissionsRestrictive) {
+        checks.push(
+          warning(
+            `Profile "${profile.label}" SSH key permissions are too open.`,
+            `mode ${key.mode?.toString(8)}; run "chmod 600 ${key.path}".`,
+          ),
+        );
+      }
+    }
+  }
+
   return { checks, config, configPath };
 }
 
@@ -344,6 +386,110 @@ function inspectIdentity(
   return checks;
 }
 
+async function inspectSsh(
+  inspection: RepositoryInspection,
+  config: Config | null,
+): Promise<DoctorCheck[]> {
+  const checks: DoctorCheck[] = [];
+  const command = inspection.ssh.effective?.value ?? null;
+
+  if (command === null) {
+    checks.push(
+      ok(
+        'No repository SSH command configured.',
+        'Git uses your SSH defaults. Profiles with an SSH key will set one.',
+      ),
+    );
+    return checks;
+  }
+
+  const keyPath = extractSshKeyPath(command);
+
+  if (keyPath === null) {
+    checks.push(
+      warning(
+        'The repository SSH command does not select a key with -i.',
+        command,
+      ),
+    );
+  } else {
+    const key = await inspectSshKey(keyPath);
+
+    if (!key.exists) {
+      checks.push(
+        error(
+          'The SSH key selected by the repository configuration is missing.',
+          `${key.path} (from ${command})`,
+        ),
+      );
+    } else if (!key.isFile) {
+      checks.push(
+        error(
+          'The SSH key path selected by the repository configuration is not a file.',
+          key.path,
+        ),
+      );
+    } else {
+      checks.push(ok('Repository SSH key found.', key.path));
+
+      if (!key.permissionsRestrictive) {
+        checks.push(
+          warning(
+            'Repository SSH key permissions are too open.',
+            `mode ${key.mode?.toString(8)}; run "chmod 600 ${key.path}".`,
+          ),
+        );
+      }
+
+      if (!key.publicKeyExists) {
+        checks.push(
+          ok(
+            'No public key file found next to the private key.',
+            `${key.publicKeyPath} does not exist; ssh-agent or an agent-managed key may still work.`,
+          ),
+        );
+      }
+    }
+  }
+
+  const scope = inspection.ssh.effective?.scope ?? 'unknown';
+
+  checks.push(
+    ok(
+      scope === 'local'
+        ? 'SSH command comes from repository-local configuration.'
+        : `SSH command is inherited from ${scope} configuration.`,
+      inspection.ssh.effective?.origin,
+    ),
+  );
+
+  const name = inspection.name.effective?.value ?? null;
+  const email = inspection.email.effective?.value ?? null;
+  const matchingProfile =
+    name === null || email === null
+      ? null
+      : findMatchingProfile({ name, email }, config?.profiles ?? []);
+
+  if (matchingProfile?.sshKey !== undefined) {
+    const expected = buildSshCommand(matchingProfile.sshKey);
+
+    if (command === expected) {
+      checks.push(
+        ok(`SSH command matches profile: ${matchingProfile.label}.`),
+      );
+    } else {
+      checks.push(
+        warning(
+          `The SSH command does not match profile "${matchingProfile.label}".`,
+          `Expected ${expected}.`,
+        ),
+      );
+    }
+  }
+
+  return checks;
+}
+
 async function inspectBackups(
   inspection: RepositoryInspection,
 ): Promise<DoctorCheck[]> {
@@ -442,7 +588,10 @@ export async function runDoctor(
                 'Repository identity checks were skipped because no repository could be inspected.',
               ),
             ]
-          : inspectIdentity(git.inspection, configuration.config),
+          : [
+              ...inspectIdentity(git.inspection, configuration.config),
+              ...(await inspectSsh(git.inspection, configuration.config)),
+            ],
     },
     {
       title: 'Backups',

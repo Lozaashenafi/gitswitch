@@ -22,7 +22,8 @@ export type ProfileErrorCode =
   | 'duplicate_label'
   | 'invalid_email'
   | 'invalid_label'
-  | 'invalid_name';
+  | 'invalid_name'
+  | 'invalid_ssh_key';
 
 export class ProfileError extends Error {
   readonly code: ProfileErrorCode;

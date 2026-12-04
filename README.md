@@ -14,11 +14,12 @@ GitSwitch keeps identity selection scoped to a repository. It stores its own
 configuration separately from Git's configuration and is designed to inspect
 existing state before changing anything.
 
-GitSwitch deliberately separates two concerns:
+GitSwitch manages two repository-scoped concerns:
 
 - **Git identity** — `user.name` and `user.email`.
-- **Authentication** — SSH keys, HTTPS credentials, credential helpers, and
-  other authentication mechanisms.
+- **SSH authentication** — an optional per-profile private key, applied to the
+  repository through `core.sshCommand`. HTTPS credentials, credential
+  helpers, and global SSH configuration remain out of scope.
 
 Profiles are user-defined identities, not provider accounts. A "personal"
 profile does not imply GitHub, and a "work" profile does not imply GitLab.
@@ -31,8 +32,9 @@ GitSwitch is in an early phase. The CLI can create and list Git identity
 profiles, inspect the current repository identity, apply a saved profile to
 the current repository's local Git configuration with confirmation, dry-run
 support, verification, and rollback, restore a previous identity from a
-backup, and diagnose its own configuration read-only. Profile editing and
-authentication management are not implemented yet.
+backup, and diagnose its own configuration read-only. Profiles can optionally
+select a repository-scoped SSH key. Profile editing, HTTPS credentials, and
+credential helpers are not implemented yet.
 
 ### Implemented
 
@@ -69,8 +71,13 @@ authentication management are not implemented yet.
   the restore prompt defaults to No.
 - A strictly validated, versioned backup record format that rejects malformed,
   corrupted, and unsupported backups.
+- Optional per-profile SSH keys, applied to repository-local
+  `core.sshCommand` with `IdentitiesOnly=yes`; profiles without a key leave
+  existing SSH configuration untouched.
+- SSH key existence and permission checks in `use`, `current`, and `doctor`.
+- `undo` restores the previous `core.sshCommand` alongside the Git identity.
 - A read-only `gitswitch doctor` command that reports Git, configuration,
-  identity, and backup health without changing anything.
+  identity, SSH, and backup health without changing anything.
 - `gitswitch add`, `gitswitch list`, `gitswitch current`, `gitswitch use`,
   `gitswitch undo`, `gitswitch doctor`, `gitswitch repo`, and `gitswitch
   config-path` commands.
@@ -78,7 +85,7 @@ authentication management are not implemented yet.
 ### Planned
 
 - Editing and deleting profiles.
-- Optional authentication guidance for SSH keys and credential helpers.
+- HTTPS credentials and credential-helper guidance.
 - Automatic directory- or remote-based profile selection.
 
 ## Tech stack
@@ -132,10 +139,10 @@ npm run dev -- config-path
 ## Available commands
 
 ```bash
-gitswitch add           # interactively create a Git identity profile
+gitswitch add           # interactively create a Git identity profile (SSH key optional)
 gitswitch list          # list saved profiles
-gitswitch current       # inspect the current repository Git identity
-gitswitch use <profile> # apply a profile to this repository's local config
+gitswitch current       # inspect the current Git identity and SSH command
+gitswitch use <profile> # apply a profile's identity and SSH key to this repository
 gitswitch use <profile> --dry-run  # preview without changing anything
 gitswitch undo          # restore the previous identity from the latest backup
 gitswitch undo --list   # list backups for this repository
@@ -151,20 +158,27 @@ gitswitch --version     # show the version
 `gitswitch current` compares the effective Git `user.name` and `user.email`
 with every saved profile and reports the label of an exact match. It also
 reports whether the identity comes from repository-local configuration or is
-inherited from another scope.
+inherited from another scope, and displays the active SSH command and the key
+it selects with `-i`.
 
 `gitswitch use <profile>` inspects the effective and repository-local
 identity, shows the current and proposed values, and writes only to
 repository-local configuration after an explicit confirmation that defaults
 to No. If the effective identity already matches the profile, no changes are
-needed. `--dry-run` prints the same information plus the keys that would
-change and exits without prompting or writing.
+needed. When the profile has an SSH key, `use` also writes
+`core.sshCommand = ssh -i "<key>" -o IdentitiesOnly=yes`; a missing key is
+refused before any write, and permissive key permissions are reported. A
+profile without an SSH key never modifies `core.sshCommand`. `--dry-run`
+prints the same information plus the keys that would change and exits without
+prompting or writing.
 
 `gitswitch undo` finds the backups recorded for the current repository, shows
 the current identity and the identity the backup would restore, and writes
 only the keys recorded in the backup after a confirmation that defaults to No.
 Keys that were absent before the switch are restored as absent, and multiple
-previous values are restored in order. If the identity no longer matches the
+previous values are restored in order. This includes the previous
+`core.sshCommand`, so undoing a switch also puts the earlier SSH identity
+back. If the identity no longer matches the
 value the backup recorded as applied (for example, because it was edited
 manually), GitSwitch shows the conflict and asks before overwriting it; the
 prompt still defaults to No. `--list` shows every backup with its ID, creation
@@ -176,8 +190,10 @@ backup. Backups are never deleted automatically.
 `gitswitch doctor` is read-only. It checks whether Git is installed and the
 current directory is a repository, validates the GitSwitch configuration file
 and its permissions, reports the effective identity and whether it matches a
-saved profile, flags configuration overrides that would prevent safe
-switching, and inspects backup files. Problems are reported with suggested
+saved profile, validates that each profile's SSH key exists and is readable
+only by its owner, checks the repository's active SSH key and its association
+with the matched profile, flags configuration overrides that would prevent
+safe switching, and inspects backup files. Problems are reported with suggested
 next steps; doctor never repairs anything automatically. It exits with a
 non-zero status when an error is found; warnings do not change the status.
 
@@ -202,9 +218,12 @@ GitSwitch is being built to protect existing developer configuration:
   that would not take effect.
 - `GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, and
   `GIT_CONFIG_PARAMETERS` overrides are detected and cause a refusal.
-- `~/.ssh/config` will never be overwritten.
-- Existing SSH keys will never be deleted, copied, or overwritten.
-- Private key contents and plaintext access tokens will never be stored.
+- SSH is configured per repository through `core.sshCommand` only;
+  `~/.ssh/config` and global Git configuration are never modified.
+- Existing SSH keys are never deleted, copied, generated, or overwritten;
+  GitSwitch only reads key existence, type, and permission bits.
+- Private key contents, passphrases, and plaintext access tokens are never
+  read or stored; only the key path is saved in a profile.
 - Existing remote URLs are preserved.
 - Existing configuration is inspected before any change. Only the keys being
   changed are written; unrelated local configuration is left untouched.
@@ -227,9 +246,10 @@ GitSwitch is being built to protect existing developer configuration:
   backup.
 - `doctor` only reads Git configuration, GitSwitch configuration, and backup
   files. It never writes, repairs, or deletes anything.
-- After writing, the effective identity is verified. If anything fails, only
-  the modified keys are restored, the restore is verified, and GitSwitch
-  reports both the original and any rollback failure.
+- After writing, the effective values are verified (including
+  `core.sshCommand`). If anything fails, only the modified keys are restored,
+  the restore is verified, and GitSwitch reports both the original and any
+  rollback failure.
 
 Profile commands only write GitSwitch's own configuration file, and adding a
 profile refuses to replace an existing label.
@@ -245,10 +265,10 @@ persistent backup written first and key-level verification and rollback
 afterwards. `undo` uses the same approach in reverse (unset, then add each
 recorded value), with an in-memory snapshot used for rollback.
 
-This means the pair of writes is **not** a single filesystem transaction. If
-the process or machine crashes between the two `git config` calls, the
-repository can be left with one key updated and one unchanged. The backup is
-written before the first write, so the original values remain recoverable.
+This means the group of writes is **not** a single filesystem transaction. If
+the process or machine crashes between two `git config` calls, the repository
+can be left with some keys updated and others unchanged. The backup is written
+before the first write, so the original values remain recoverable.
 
 - For a crashed `use`, run `gitswitch undo` (re-running it is safe; keys
   already at their previous values are skipped) or apply the profile again.
@@ -256,13 +276,16 @@ written before the first write, so the original values remain recoverable.
   detected and skipped, so the retry completes the remaining keys without
   reporting a conflict.
 
-Full crash atomicity is not claimed. The two-write window is the reason the
+Full crash atomicity is not claimed. The multi-write window is the reason the
 backup is persistent rather than held only in memory.
 
 ## Current limitations
 
 - No profile editing or deletion yet.
-- No authentication or SSH handling yet.
+- SSH support selects a private key per repository. It does not generate
+  keys, manage `~/.ssh/config`, start an agent, or handle HTTPS credentials.
+- `core.sshCommand` is replaced with GitSwitch's canonical form; extra SSH
+  options previously present in a repository-local command are not preserved.
 - No automatic switching based on directory or remote URL.
 - `undo` restores local keys only. If the effective identity was inherited
   before the switch and the stored previous values were absent, the inherited

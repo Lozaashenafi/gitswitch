@@ -9,6 +9,7 @@ import {
   validateAuthorName,
   validateProfileLabel,
 } from '../core/profiles.js';
+import { validateSshKeyPath } from '../core/ssh.js';
 import { isPromptCancellation, reportError } from '../utils/cli.js';
 
 export function createAddCommand(): Command {
@@ -37,7 +38,27 @@ export function createAddCommand(): Command {
           validate: (value) => validateAuthorEmail(value) ?? true,
         });
 
-        const profile = await addProfile({ label, name, email });
+        const sshInput = await input({
+          message: 'SSH private key path (optional)',
+          default: '',
+          validate: async (value) => {
+            const trimmed = value.trim();
+
+            if (trimmed.length === 0) {
+              return true;
+            }
+
+            return (await validateSshKeyPath(trimmed)) ?? true;
+          },
+        });
+
+        const sshKey = sshInput.trim();
+        const profile = await addProfile({
+          label,
+          name,
+          email,
+          ...(sshKey.length === 0 ? {} : { sshKey }),
+        });
 
         console.log();
         console.log(

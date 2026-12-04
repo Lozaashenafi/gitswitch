@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -92,8 +92,14 @@ export async function writeIdentityFile(
   );
 }
 
-export async function seedProfiles(profiles: Profile[]): Promise<void> {
-  await saveConfig({ version: CONFIG_VERSION, profiles });
+export async function seedProfiles(
+  profiles: Profile[],
+  options: { overwrite?: boolean } = {},
+): Promise<void> {
+  await saveConfig(
+    { version: CONFIG_VERSION, profiles },
+    { overwrite: options.overwrite ?? false },
+  );
 }
 
 export const workProfile: Profile = {
@@ -118,6 +124,31 @@ export async function setLocalValue(
       cwd: repository,
     });
   }
+}
+
+export interface TestSshKey {
+  privateKeyPath: string;
+  publicKeyPath: string;
+}
+
+/** Create a fake, owner-only SSH key pair inside the test environment. */
+export async function createSshKey(
+  directory: string,
+  name = 'id_test',
+): Promise<TestSshKey> {
+  await mkdir(directory, { recursive: true });
+
+  const privateKeyPath = path.join(directory, name);
+  const publicKeyPath = `${privateKeyPath}.pub`;
+
+  await writeFile(privateKeyPath, 'FAKE PRIVATE KEY\n', {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  await chmod(privateKeyPath, 0o600);
+  await writeFile(publicKeyPath, 'ssh-ed25519 FAKE\n', 'utf8');
+
+  return { privateKeyPath, publicKeyPath };
 }
 
 /** Simulate a manual edit that replaces any existing values for a key. */

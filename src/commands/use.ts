@@ -7,10 +7,12 @@ import {
   inspectRepository,
   type RepositoryInspection,
 } from '../core/repository.js';
+import { inspectSshKey, validateSshKeyPath } from '../core/ssh.js';
 import {
   applyIdentityChanges,
   planIdentityChanges,
   proposedValue,
+  SSH_COMMAND_KEY,
   type IdentityChange,
 } from '../core/switch.js';
 import type { Profile } from '../types/config.js';
@@ -69,11 +71,22 @@ function printIdentity(
   console.log(
     `  ${pc.bold('Email:')} ${formatValue(inspection.email.effective?.value ?? null)}`,
   );
+
+  if (inspection.ssh.effective !== null) {
+    console.log(
+      `  ${pc.bold('SSH:')} ${inspection.ssh.effective.value} ${pc.dim(`(${inspection.ssh.effective.scope})`)}`,
+    );
+  }
+
   console.log(`  ${pc.bold('Source:')} ${describeSource(inspection)}`);
   console.log();
   console.log(pc.bold(`Proposed identity (${profile.label}):`));
   console.log(`  ${pc.bold('Name:')} ${profile.name}`);
   console.log(`  ${pc.bold('Email:')} ${profile.email}`);
+
+  if (profile.sshKey !== undefined) {
+    console.log(`  ${pc.bold('SSH key:')} ${profile.sshKey}`);
+  }
 
   if (changes.length > 0) {
     console.log();
@@ -130,9 +143,24 @@ export function createUseCommand(
         }
 
         const changes = planIdentityChanges(inspection, profile);
+        const writesSsh = changes.some(
+          (change) => change.key === SSH_COMMAND_KEY,
+        );
+
+        if (profile.sshKey !== undefined && writesSsh) {
+          const sshIssue = await validateSshKeyPath(profile.sshKey);
+
+          if (sshIssue !== null) {
+            console.error(pc.red(sshIssue));
+            console.error('No changes were made.');
+            process.exitCode = 1;
+            return;
+          }
+        }
         const hasLocalIdentity =
           inspection.name.local.length > 0 ||
-          inspection.email.local.length > 0;
+          inspection.email.local.length > 0 ||
+          inspection.ssh.local.length > 0;
 
         console.log(pc.bold('GitSwitch'));
         console.log();
@@ -143,6 +171,19 @@ export function createUseCommand(
         }
 
         printIdentity(inspection, profile, changes);
+
+        if (profile.sshKey !== undefined && writesSsh) {
+          const key = await inspectSshKey(profile.sshKey);
+
+          if (!key.permissionsRestrictive) {
+            console.log();
+            console.log(
+              pc.yellow(
+                `Note: ${key.path} is readable by group or others (mode ${key.mode?.toString(8)}). Run "chmod 600 ${key.path}".`,
+              ),
+            );
+          }
+        }
 
         for (const warning of inspection.warnings) {
           console.log();

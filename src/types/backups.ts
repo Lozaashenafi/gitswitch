@@ -6,6 +6,21 @@ export const IDENTITY_KEYS = ['user.name', 'user.email'] as const;
 
 export type IdentityKey = (typeof IDENTITY_KEYS)[number];
 
+/**
+ * Repository-local key that selects the SSH identity for this repository.
+ * `identitiesOnly` is encoded in the generated command, not here.
+ */
+export const SSH_COMMAND_KEY = 'core.sshCommand' as const;
+
+/** Every key GitSwitch can back up, change, and restore. */
+export const MANAGED_KEYS = [
+  'user.name',
+  'user.email',
+  SSH_COMMAND_KEY,
+] as const;
+
+export type ManagedKey = (typeof MANAGED_KEYS)[number];
+
 /** Repository-local values for one key before a GitSwitch operation. */
 export const BackupKeyStateSchema = z
   .object({
@@ -20,6 +35,7 @@ const BackupKeysSchema = z
   .object({
     'user.name': BackupKeyStateSchema.optional(),
     'user.email': BackupKeyStateSchema.optional(),
+    'core.sshCommand': BackupKeyStateSchema.optional(),
   })
   .strict();
 
@@ -27,6 +43,7 @@ const AppliedSchema = z
   .object({
     'user.name': z.string().optional(),
     'user.email': z.string().optional(),
+    'core.sshCommand': z.string().optional(),
   })
   .strict();
 
@@ -59,7 +76,7 @@ export const BackupRecordSchema = z
       });
     }
 
-    const recordedKeys = Object.keys(record.keys) as IdentityKey[];
+    const recordedKeys = Object.keys(record.keys) as ManagedKey[];
 
     if (recordedKeys.length === 0) {
       context.addIssue({

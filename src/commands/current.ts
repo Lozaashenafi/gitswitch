@@ -4,18 +4,26 @@ import pc from 'picocolors';
 import { getRepositoryRoot } from '../core/git.js';
 import { getRepositoryIdentity } from '../core/identity.js';
 import { findMatchingProfile, listProfiles } from '../core/profiles.js';
+import { extractSshKeyPath } from '../core/ssh.js';
 import { reportError } from '../utils/cli.js';
+
+export interface CurrentCommandDependencies {
+  cwd?: string;
+}
 
 function formatValue(value: string | null): string {
   return value ?? pc.dim('(not set)');
 }
 
-export function createCurrentCommand(): Command {
+export function createCurrentCommand(
+  dependencies: CurrentCommandDependencies = {},
+): Command {
   return new Command('current')
-    .description('Inspect the current repository Git identity')
+    .description('Inspect the current repository Git identity and SSH command')
     .action(async () => {
       try {
-        const root = await getRepositoryRoot();
+        const cwd = dependencies.cwd ?? process.cwd();
+        const root = await getRepositoryRoot(cwd);
 
         if (root === null) {
           console.error(pc.red('Not inside a Git repository.'));
@@ -23,7 +31,7 @@ export function createCurrentCommand(): Command {
           return;
         }
 
-        const identity = await getRepositoryIdentity();
+        const identity = await getRepositoryIdentity(cwd);
         const profiles = await listProfiles();
         const matchingProfile = findMatchingProfile(identity, profiles);
 
@@ -71,6 +79,36 @@ export function createCurrentCommand(): Command {
             pc.yellow(
               'Git does not report a user.name or user.email for this repository.',
             ),
+          );
+        }
+
+        console.log();
+        console.log(pc.bold('SSH identity:'));
+
+        if (identity.sshCommand === null) {
+          console.log(
+            `  ${pc.bold('Key:')} ${pc.dim('(not configured)')}`,
+          );
+          console.log(
+            pc.dim(
+              '  No repository SSH command is set; Git uses your SSH defaults.',
+            ),
+          );
+        } else {
+          const sshKeyPath = extractSshKeyPath(identity.sshCommand);
+
+          console.log(
+            `  ${pc.bold('Command:')} ${identity.sshCommand}`,
+          );
+          console.log(
+            `  ${pc.bold('Key:')} ${sshKeyPath ?? pc.dim('(not selected with -i)')}`,
+          );
+          console.log(
+            `  ${pc.bold('Source:')} ${
+              identity.localSshCommand !== null
+                ? 'repository-local configuration'
+                : 'inherited from another configuration scope'
+            }`,
           );
         }
 

@@ -14,7 +14,12 @@ import {
   type UndoChange,
   type UndoPlan,
 } from '../core/undo.js';
-import type { BackupRecord, IdentityKey } from '../types/backups.js';
+import {
+  MANAGED_KEYS,
+  SSH_COMMAND_KEY,
+  type BackupRecord,
+  type ManagedKey,
+} from '../types/backups.js';
 import { UndoError } from '../utils/errors.js';
 import { isPromptCancellation, reportError } from '../utils/cli.js';
 
@@ -36,17 +41,43 @@ function formatValues(values: readonly string[]): string {
   return values.length === 0 ? pc.dim('(not set)') : values.join(', ');
 }
 
-function effectiveValue(
+function stateForKey(
   inspection: RepositoryInspection,
-  key: IdentityKey,
-): string | null {
-  return (key === 'user.name' ? inspection.name : inspection.email).effective
-    ?.value ?? null;
+  key: ManagedKey,
+): RepositoryInspection['name'] {
+  if (key === 'user.name') {
+    return inspection.name;
+  }
+
+  if (key === 'user.email') {
+    return inspection.email;
+  }
+
+  return inspection.ssh;
 }
 
-function recordedValues(record: BackupRecord, key: IdentityKey): string[] | null {
+function effectiveValue(
+  inspection: RepositoryInspection,
+  key: ManagedKey,
+): string | null {
+  return stateForKey(inspection, key).effective?.value ?? null;
+}
+
+function recordedValues(record: BackupRecord, key: ManagedKey): string[] | null {
   const state = record.keys[key];
   return state === undefined ? null : state.values;
+}
+
+function labelFor(key: ManagedKey): string {
+  if (key === 'user.name') {
+    return 'Name';
+  }
+
+  if (key === 'user.email') {
+    return 'Email';
+  }
+
+  return 'SSH command';
 }
 
 function printCurrentIdentity(inspection: RepositoryInspection): void {
@@ -57,6 +88,9 @@ function printCurrentIdentity(inspection: RepositoryInspection): void {
   console.log(
     `  ${pc.bold('Email:')} ${effectiveValue(inspection, 'user.email') ?? pc.dim('(not set)')}`,
   );
+  console.log(
+    `  ${pc.bold('SSH:')} ${effectiveValue(inspection, SSH_COMMAND_KEY) ?? pc.dim('(not set)')}`,
+  );
 }
 
 function printPreviousIdentity(
@@ -65,8 +99,8 @@ function printPreviousIdentity(
 ): void {
   console.log(pc.bold(`Restore previous identity (backup ${record.profile}):`));
 
-  for (const key of ['user.name', 'user.email'] as const) {
-    const label = key === 'user.name' ? 'Name' : 'Email';
+  for (const key of MANAGED_KEYS) {
+    const label = labelFor(key);
     const values = recordedValues(record, key);
 
     if (values === null) {
@@ -148,6 +182,15 @@ function describeBackupEntry(
   console.log(
     `  ${pc.bold('Applied:')} ${appliedName ?? '(unchanged)'} <${appliedEmail ?? 'unchanged'}>`,
   );
+
+  const ssh = recordedValues(record, SSH_COMMAND_KEY);
+  const appliedSsh = record.applied[SSH_COMMAND_KEY];
+
+  if (ssh !== null || appliedSsh !== undefined) {
+    console.log(
+      `  ${pc.bold('SSH:')} ${ssh === null ? '(unchanged)' : formatValues(ssh)}${appliedSsh === undefined ? '' : ` -> ${appliedSsh}`}`,
+    );
+  }
 
   if (
     record.repositoryRoot !== inspection.context.root ||

@@ -31,6 +31,9 @@ export function createListCommand(): Command {
           console.log(pc.bold(pc.cyan(profile.label.toUpperCase())));
           console.log(`  ${pc.bold('Name:')} ${profile.name}`);
           console.log(`  ${pc.bold('Email:')} ${profile.email}`);
+          console.log(
+            `  ${pc.bold('SSH key:')} ${profile.sshKey ?? pc.dim('(not set)')}`,
+          );
         });
 
         console.log();

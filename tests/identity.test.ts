@@ -68,8 +68,10 @@ describe('getRepositoryIdentity', () => {
     await expect(getRepositoryIdentity(repositoryDirectory)).resolves.toEqual({
       name: 'Local User',
       email: 'local@example.com',
+      sshCommand: null,
       localName: 'Local User',
       localEmail: 'local@example.com',
+      localSshCommand: null,
       source: 'local',
     });
   });
@@ -80,8 +82,10 @@ describe('getRepositoryIdentity', () => {
     await expect(getRepositoryIdentity(repositoryDirectory)).resolves.toEqual({
       name: 'Inherited User',
       email: 'inherited@example.com',
+      sshCommand: null,
       localName: null,
       localEmail: null,
+      localSshCommand: null,
       source: 'inherited',
     });
   });
@@ -95,8 +99,10 @@ describe('getRepositoryIdentity', () => {
     await expect(getRepositoryIdentity(repositoryDirectory)).resolves.toEqual({
       name: 'Local User',
       email: 'inherited@example.com',
+      sshCommand: null,
       localName: 'Local User',
       localEmail: null,
+      localSshCommand: null,
       source: 'partial',
     });
   });
@@ -105,8 +111,10 @@ describe('getRepositoryIdentity', () => {
     await expect(getRepositoryIdentity(repositoryDirectory)).resolves.toEqual({
       name: null,
       email: null,
+      sshCommand: null,
       localName: null,
       localEmail: null,
+      localSshCommand: null,
       source: 'unset',
     });
   });

@@ -41,6 +41,8 @@ export interface RepositoryInspection {
   context: RepositoryContext;
   name: IdentityValue;
   email: IdentityValue;
+  /** Effective and repository-local `core.sshCommand` values. */
+  ssh: IdentityValue;
   configSnapshot: ConfigSnapshot;
   /** Reasons a safe local write cannot be guaranteed. Non-empty means stop. */
   blockingIssues: string[];
@@ -252,14 +254,18 @@ export async function inspectRepository(
   const [
     effectiveNameEntries,
     effectiveEmailEntries,
+    effectiveSshEntries,
     localNameEntries,
     localEmailEntries,
+    localSshEntries,
     configSnapshot,
   ] = await Promise.all([
     getGitConfigEntries('user.name', { cwd: canonicalRoot }),
     getGitConfigEntries('user.email', { cwd: canonicalRoot }),
+    getGitConfigEntries('core.sshCommand', { cwd: canonicalRoot }),
     getGitConfigEntries('user.name', { cwd: canonicalRoot, scope: 'local' }),
     getGitConfigEntries('user.email', { cwd: canonicalRoot, scope: 'local' }),
+    getGitConfigEntries('core.sshCommand', { cwd: canonicalRoot, scope: 'local' }),
     readConfigSnapshot(canonicalLocalConfig),
   ]);
 
@@ -280,6 +286,13 @@ export async function inspectRepository(
     canonicalRoot,
     blockingIssues,
   );
+  inspectEffectiveEntry(
+    effectiveSshEntries.at(-1) ?? null,
+    'core.sshCommand',
+    canonicalLocalConfig,
+    canonicalRoot,
+    blockingIssues,
+  );
 
   inspectLocalEntries(
     localNameEntries,
@@ -291,6 +304,13 @@ export async function inspectRepository(
   inspectLocalEntries(
     localEmailEntries,
     'user.email',
+    canonicalLocalConfig,
+    canonicalRoot,
+    blockingIssues,
+  );
+  inspectLocalEntries(
+    localSshEntries,
+    'core.sshCommand',
     canonicalLocalConfig,
     canonicalRoot,
     blockingIssues,
@@ -328,6 +348,10 @@ export async function inspectRepository(
     email: {
       effective: effectiveEmailEntries.at(-1) ?? null,
       local: localEmailEntries,
+    },
+    ssh: {
+      effective: effectiveSshEntries.at(-1) ?? null,
+      local: localSshEntries,
     },
     configSnapshot,
     blockingIssues,
